@@ -194,3 +194,92 @@
     ))
   )
 )
+
+;; CREDENTIAL LIFECYCLE MANAGEMENT
+
+(define-public (issue-credential
+    (subject principal)
+    (claim-hash (buff 32))
+    (expiration uint)
+    (metadata (string-utf8 256))
+  )
+  (let (
+      (sender tx-sender)
+      (current-nonce (var-get credential-nonce))
+      (credential-id {
+        issuer: sender,
+        nonce: current-nonce,
+      })
+      (issuer-identity (map-get? identities sender))
+      (subject-identity (map-get? identities subject))
+    )
+    ;; Validate all credential parameters
+    (asserts! (is-some issuer-identity) ERR-NOT-REGISTERED)
+    (asserts! (is-some subject-identity) ERR-NOT-REGISTERED)
+    (asserts! (is-valid-hash claim-hash) ERR-INVALID-INPUT)
+    (asserts! (is-valid-expiration expiration) ERR-INVALID-EXPIRATION)
+    (asserts! (is-valid-metadata-length metadata) ERR-INVALID-INPUT)
+    ;; Increment nonce and create credential
+    (var-set credential-nonce (+ current-nonce u1))
+    (ok (map-set credentials credential-id {
+      subject: subject,
+      claim-hash: claim-hash,
+      expiration: expiration,
+      revoked: false,
+      metadata: metadata,
+    }))
+  )
+)
+
+(define-public (revoke-credential
+    (issuer principal)
+    (nonce uint)
+  )
+  (let (
+      (sender tx-sender)
+      (credential-id {
+        issuer: issuer,
+        nonce: nonce,
+      })
+      (credential (map-get? credentials credential-id))
+    )
+    (asserts! (is-some credential) ERR-INVALID-CREDENTIAL)
+    (asserts! (is-eq sender issuer) ERR-NOT-AUTHORIZED)
+    (ok (map-set credentials credential-id
+      (merge (unwrap-panic credential) { revoked: true })
+    ))
+  )
+)
+
+;; REPUTATION SYSTEM
+
+(define-public (update-reputation
+    (subject principal)
+    (score-change int)
+  )
+  (let (
+      (sender tx-sender)
+      (identity (map-get? identities subject))
+      (current-score (get reputation-score (unwrap-panic identity)))
+      (score-change-abs (if (< score-change 0)
+        (* score-change -1)
+        score-change
+      ))
+    )
+    (asserts! (is-eq sender (var-get admin)) ERR-NOT-AUTHORIZED)
+    (asserts! (is-some identity) ERR-NOT-REGISTERED)
+    (asserts!
+      (or
+        (> score-change 0)
+        (>= (to-int current-score) score-change-abs)
+      )
+      ERR-INVALID-SCORE
+    )
+    (ok (map-set identities subject
+      (merge (unwrap-panic identity) { reputation-score: (if (> score-change 0)
+        (+ current-score (to-uint score-change))
+        (to-uint (- (to-int current-score) score-change-abs))
+      ) }
+      )))
+  )
+)
